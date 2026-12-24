@@ -7,7 +7,7 @@ use Carp qw(croak);
 use Digest::SHA qw(sha256_hex);
 use PDL::LiteF;
 
-our $VERSION = '0.016';
+our $VERSION = '0.017';
 
 sub new {
   my ($class, %args) = @_;

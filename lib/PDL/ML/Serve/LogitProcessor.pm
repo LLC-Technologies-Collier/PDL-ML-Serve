@@ -5,7 +5,7 @@ use strict;
 use warnings;
 use Carp qw(croak);
 
-our $VERSION = '0.016';
+our $VERSION = '0.017';
 
 sub new {
   my ($class, %args) = @_;
@@ -25,7 +25,7 @@ use warnings;
 use Carp qw(croak);
 
 our @ISA     = ('PDL::ML::Serve::LogitProcessor');
-our $VERSION = '0.016';
+our $VERSION = '0.017';
 
 sub new {
   my ($class, %args) = @_;

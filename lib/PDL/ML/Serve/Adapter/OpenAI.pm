@@ -7,7 +7,7 @@ use Carp qw(croak);
 use JSON::PP ();
 use PDL::ML::Serve::Schema;
 
-our $VERSION = '0.016';
+our $VERSION = '0.017';
 
 my $_ID_SEQ = 0;
 

@@ -6,7 +6,7 @@ use warnings;
 use Carp qw(croak);
 use PDL::ML::Serve::Schema;
 
-our $VERSION = '0.016';
+our $VERSION = '0.017';
 
 sub new {
     my ($class, %args) = @_;

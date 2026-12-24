@@ -7,7 +7,7 @@ use B ();
 use Carp qw(croak);
 use JSON::PP ();
 
-our $VERSION = '0.016';
+our $VERSION = '0.017';
 
 my %OPENAPI_TYPE_MAP = (
   OBJECT  => 'object',
