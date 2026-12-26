@@ -423,6 +423,327 @@ PDL::ML::Serve - Transport-agnostic LLM inference scheduler, KV-cache manager, a
     $srv->enqueue(id => 'req1', prompt_tokens => [1, 2, 3], max_new_tokens => 4);
     while ($srv->step(sub { my ($req, $blocks) = @_; return 42; })) {}
 
+=head1 DESCRIPTION
+
+Decides which requests to a language model run together, and which blocks of the
+key-value cache each of them uses. It does not run the model or open sockets: the
+function that is given to L</step> computes the tokens.
+
+=head1 METHODS
+
+=head2 new
+
+=for ref
+
+Make a scheduler with its pool of cache blocks.
+
+=for usage
+
+    my $srv = PDL::ML::Serve->new(num_blocks => 64, block_size => 16);
+
+=over 4
+
+=item C<num_blocks>
+
+Number of cache blocks, 64 by default.
+
+=item C<block_size>
+
+Number of tokens in a block, 16 by default.
+
+=item C<max_batch_size>
+
+Number of requests that can run at the same time, 8 by default.
+
+=item C<max_waiting>
+
+Length of the waiting queue at which L</admit> refuses requests, 64 by default.
+C<undef> means no limit.
+
+=item C<memory_guard>
+
+A L<PDL::ML::Serve::MemoryGuard>, or another object with its C<check_pressure>
+method. None by default.
+
+=item C<draining>
+
+Whether to refuse new requests. Off by default.
+
+=item C<model_loaded>
+
+Whether there is a model. On by default.
+
+=item C<tokens_per_sec>
+
+Speed used to estimate the C<Retry-After> time, 20 by default.
+
+=back
+
+A value of 0 for C<num_blocks>, C<block_size>, C<max_batch_size>, or
+C<tokens_per_sec> gives the default.
+
+=head2 set_draining
+
+=for ref
+
+Start or stop refusing new requests.
+
+=for usage
+
+    $srv->set_draining(1);
+
+Returns the new setting, 1 or 0. Only L</admit> and L</readiness_status> look at
+it: requests that are already queued still run.
+
+=head2 record_schema_error
+
+=for ref
+
+Count an answer that did not match its schema.
+
+=for usage
+
+    my $total = $srv->record_schema_error;
+
+Returns the new count, which L</metrics_prometheus> reports.
+
+=head2 admit
+
+=for ref
+
+Decide whether to accept a request.
+
+=for usage
+
+    my $answer = $srv->admit($payload, { stream => 1 });
+    $srv->enqueue(%request) if $answer->{ok};
+
+Returns a hashref. C<ok> is 1 or 0. If it is 0, C<status> is an HTTP status and
+C<reason> says why:
+
+=over 4
+
+=item C<503>
+
+The server is draining or has no model.
+
+=item C<400>
+
+The options have C<stream> and a C<max_schema_retries> above 0, but no
+C<logit_processor>.
+
+=item C<429>
+
+The waiting queue is full, or the memory guard reports pressure. C<headers> then
+has a C<Retry-After> time in seconds, at least 1.
+
+=back
+
+The option C<meminfo> is passed to the memory guard in place of the current
+state. C<$payload> is not used. This does not queue the request.
+
+=head2 health_status
+
+=for ref
+
+Say that the process is alive.
+
+=for usage
+
+    my $status = $srv->health_status;    # { alive => 1 }
+
+=head2 readiness_status
+
+=for ref
+
+Say whether the server can take requests.
+
+=for usage
+
+    my $status = $srv->readiness_status;
+    my $status = $srv->readiness_status($meminfo);
+
+Returns a hashref with C<ready> (1 or 0), C<free_blocks>, and C<memory>, which is
+C<ok> or the reason from the memory guard. The server is ready if it is not
+draining, has a model, and has enough memory. A full queue does not matter.
+C<$meminfo> is a hashref as for L<PDL::ML::Serve::MemoryGuard/check_pressure>.
+
+=head2 metrics_prometheus
+
+=for ref
+
+Give the counters in the Prometheus text format.
+
+=for usage
+
+    my $text = $srv->metrics_prometheus;
+
+There is one line for each of C<serve_waiting_requests>,
+C<serve_running_requests>, C<serve_free_kv_blocks>,
+C<serve_tokens_generated_total>, C<serve_http_429_total>,
+C<serve_http_503_total>, and C<serve_schema_validation_errors_total>.
+
+=head2 free_block_count
+
+=for ref
+
+Number of cache blocks that no request uses.
+
+=for usage
+
+    my $count = $srv->free_block_count;
+
+This includes blocks that are kept for their prefix but can be reused.
+
+=head2 allocate_blocks
+
+=for ref
+
+Reserve cache blocks for a request, sharing those with a known prefix.
+
+=for usage
+
+    my $blocks = $srv->allocate_blocks($id, $num_tokens);
+    my $blocks = $srv->allocate_blocks($id, $num_tokens, \@prompt_tokens);
+    my $blocks = $srv->allocate_blocks($id, $num_tokens, 'system-prompt-1');
+
+Reserves enough blocks for C<$num_tokens>, at least one. Returns an arrayref of
+block numbers, with the shared blocks first, or nothing if there are not enough
+free blocks. In that case nothing changes.
+
+With an arrayref of token ids, every full block of the prefix can be shared. With
+a string, one block is shared between the requests that give the same string.
+Free blocks without a prefix are used first, and then the ones that were released
+longest ago.
+
+L</step> calls this. Free the blocks of a request before allocating for the same
+id again.
+
+=head2 free_request
+
+=for ref
+
+Release the cache blocks of a request.
+
+=for usage
+
+    my $found = $srv->free_request($id);
+
+Returns 1, or 0 if the request has no blocks. A block becomes free when no other
+request shares it. Blocks with a known prefix keep it until they are reused.
+L</step> calls this for requests that end.
+
+=head2 enqueue
+
+=for ref
+
+Put a request at the end of the waiting queue.
+
+=for usage
+
+    my $req = $srv->enqueue(
+        id             => 'req1',
+        prompt_tokens  => \@tokens,
+        max_new_tokens => 32,
+        eos_token_id   => 2,
+    );
+
+C<id> and C<prompt_tokens> are required, and it dies without them.
+C<max_new_tokens> is 16 by default. Generation also stops after C<eos_token_id>
+if it is given. C<prefix_key> is a string to share a block by, in place of the
+prompt tokens: see L</allocate_blocks>.
+
+Returns the request as a hashref, which L</step> updates. C<state> is C<waiting>,
+C<running>, C<finished>, or C<cancelled>, and C<generated> is an arrayref of the
+new tokens. This does not check the length of the queue: see L</admit>.
+
+=head2 cancel
+
+=for ref
+
+Stop a request.
+
+=for usage
+
+    my $found = $srv->cancel($id);
+
+Returns 1, or 0 if no waiting or running request has this id. A waiting request
+leaves the queue at once. A running one releases its blocks in the next
+L</step>.
+
+=head2 step
+
+=for ref
+
+Start waiting requests, and generate one token for each running request.
+
+=for usage
+
+    my $running = $srv->step(sub {
+        my ($req, $blocks) = @_;
+        return $next_token;
+    });
+
+The function gets the request and an arrayref of its cache blocks, and returns a
+token id. Without a function, every token is 0. Requests start in the order of
+the queue, while there is room in the batch and there are enough blocks for the
+prompt and C<max_new_tokens>.
+
+Returns the number of requests that are still running. This can be 0 while
+requests are waiting, for example if the first one needs more blocks than there
+are. Such a request also holds up those behind it. A request ends after
+C<max_new_tokens> tokens or after its C<eos_token_id>, which is kept in
+C<generated>. At least one token is generated.
+
+=head2 sample_logits
+
+=for ref
+
+Choose the next token from the scores of a model.
+
+=for usage
+
+    my $token = PDL::ML::Serve->sample_logits($logits, temperature => 0.7);
+
+C<$logits> is an ndarray with one score for each token, and is not changed. Call
+this on the class or on an object. Returns a token id. Random numbers come from
+Perl's C<rand>.
+
+=over 4
+
+=item C<temperature>
+
+1 by default. With 0 or less, the token with the highest score is returned.
+
+=item C<top_k>
+
+Choose only from this many of the best tokens. 0, the default, means all.
+
+=item C<top_p>
+
+Choose only from the best tokens whose probabilities add up to this. 1 by
+default. The probabilities are those before C<top_k> is applied.
+
+=item C<repetition_penalty>
+
+Positive scores of the C<seen_tokens> are divided by this, and negative ones are
+multiplied by it. 1, the default, has no effect. The penalty is applied once for
+each time that a token is in the list.
+
+=item C<seen_tokens>
+
+An arrayref of token ids.
+
+=item C<logit_processor>
+
+An object with a C<mask_logits> method, called after the penalty and before the
+temperature. See L<PDL::ML::Serve::LogitProcessor>.
+
+=back
+
+Dies if the processor has no such method, if the highest score is infinite or not
+a number, or if no token has a positive probability.
+
 =head1 COPYRIGHT AND LICENSE
 
 Copyright (c) 2026 Google LLC and contributors.

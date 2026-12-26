@@ -276,7 +276,7 @@ The name in answers, C<default> by default. The name in a request is not checked
 =item C<context>
 
 The number of tokens that the engine can hold, used as the limit for answers whose
-request has none.
+request has none. With 0, the default, that limit is 8192.
 
 =item C<thinking>
 
@@ -284,7 +284,8 @@ Whether the model thinks first if a request does not say. Off by default.
 
 =item C<sampling>
 
-A hashref with C<temperature>, C<top_p>, and C<top_k> for requests that do not say.
+A hashref with C<temperature>, C<top_p>, and C<top_k> for requests that do not
+say. The defaults are 0.7, 0.8, and 20.
 
 =item C<interval>
 
